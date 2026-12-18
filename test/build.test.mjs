@@ -30,7 +30,8 @@ function runTool(command, env = {}) {
     return new Promise((resolve) => {
         const child = spawn(process.execPath, ['tools/resume-tools.mjs', command], {
             cwd: root,
-            env: { ...process.env, ...env },
+            // Fixtures supply their own local API. Never inherit a production endpoint from CI.
+            env: { ...process.env, OCEANSEO_RESUME_API_URL: '', GWORKSPACE_RESUME_API_URL: '', ...env },
             stdio: ['ignore', 'pipe', 'pipe'],
         });
         let stdout = '';
