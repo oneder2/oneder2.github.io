@@ -127,6 +127,7 @@ function createSnapshot(payload, requestUrl) {
 }
 
 function validateSnapshotSet(snapshots) {
+  if (surfaces.some(surface => snapshots[surface].withdrawn)) return snapshots;
   const webFilenames = snapshots[WEB_SURFACE].payload.settings.pdf.filename;
   const pdfFilenames = snapshots[PDF_SURFACE].payload.settings.pdf.filename;
   for (const language of ['en', 'zh']) {
@@ -137,13 +138,33 @@ function validateSnapshotSet(snapshots) {
   return snapshots;
 }
 
+async function channelState(config) {
+  const url = new URL(config.api_url);
+  if (!url.pathname.endsWith('/channels')) return null;
+  url.pathname = url.pathname.replace(/channels$/, 'publication-state');
+  const response = await fetch(url, {cache:'no-store',redirect:'error',signal:AbortSignal.timeout(12000)});
+  if (!response.ok) throw Error('Cannot verify published channels');
+  const state = await response.json();
+  return Object.fromEntries(surfaces.map(surface => {
+    const entry = state[surface.replace('_','-')];
+    if (typeof entry?.published !== 'boolean' || !Number.isSafeInteger(entry.number) || entry.number < 0)
+      throw Error('Invalid channel publication state');
+    return [surface,entry];
+  }));
+}
+
 async function syncSnapshots(context) {
+  const state = await channelState(context.config);
   const fetched = await Promise.all(
-    surfaces.map((surface) => fetchSurface(context.config, context.validateSchema, surface)),
+    surfaces.map(async surface => {
+      if (state && !state[surface].published) return [surface, { withdrawn:true, number:state[surface].number }];
+      const {payload,requestUrl} = await fetchSurface(context.config, context.validateSchema, surface);
+      return [surface, {...createSnapshot(payload,requestUrl), ...(state && {number:state[surface].number})}];
+    }),
   );
-  const snapshots = validateSnapshotSet(Object.fromEntries(
-    fetched.map(({ payload, requestUrl }) => [payload.surface, createSnapshot(payload, requestUrl)]),
-  ));
+  if (state && JSON.stringify(state) !== JSON.stringify(await channelState(context.config)))
+    throw Error('Publication changed while snapshots were being built');
+  const snapshots = validateSnapshotSet(Object.fromEntries(fetched));
   await Promise.all(surfaces.map((surface) => writeJson(
     path.join(snapshotDir, `${surface}.json`), snapshots[surface],
   )));
@@ -154,6 +175,7 @@ async function loadSnapshots(context) {
   const entries = await Promise.all(surfaces.map(async (surface) => {
     const filePath = path.join(snapshotDir, `${surface}.json`);
     const snapshot = await readJson(filePath);
+    if (snapshot.withdrawn === true && Number.isSafeInteger(snapshot.number) && !snapshot.payload) return [surface,snapshot];
     if (snapshot.derived !== true || snapshot.schema_version !== SUPPORTED_SCHEMA_VERSION) {
       throw new Error(`Invalid derived snapshot: ${filePath}`);
     }
@@ -302,6 +324,11 @@ async function generateTex(resume) {
   };
   await fs.mkdir(buildDir, { recursive: true });
   for (const language of ['en', 'zh']) {
+    if (!resume) {
+      const notice = String.raw`\documentclass{article}\begin{document}This resume has been withdrawn.\end{document}`;
+      await fs.writeFile(path.join(buildDir, `resume-${language}.tex`),notice);
+      continue;
+    }
     const labels = sectionLabels[language];
     const replacements = {
       DOCUMENT_LANGUAGE: language,
@@ -332,7 +359,7 @@ async function generateTex(resume) {
 async function copyPdfFiles(pdfResume) {
   for (const language of ['en', 'zh']) {
     const source = path.join(buildDir, `resume-${language}.pdf`);
-    const filename = localized(pdfResume.settings.pdf.filename, language);
+    const filename = pdfResume ? localized(pdfResume.settings.pdf.filename, language) : 'withdrawn-'+language+'.pdf';
     await fs.copyFile(source, path.join(distDir, 'downloads', filename));
   }
 }
@@ -340,18 +367,30 @@ async function copyPdfFiles(pdfResume) {
 async function buildSite(snapshots, config, includePdfs = false) {
   const webResume = snapshots[WEB_SURFACE].payload;
   const pdfResume = snapshots[PDF_SURFACE].payload;
-  const staticSite = webResume.source.system === 'Oceanseo';
+  const staticSite = !webResume || webResume.source.system === 'Oceanseo';
   await fs.rm(distDir, { recursive: true, force: true });
   await Promise.all([
     fs.mkdir(path.join(distDir, 'api', 'v1', 'snapshots'), { recursive: true }),
     fs.mkdir(path.join(distDir, 'downloads'), { recursive: true }),
   ]);
+  const release = Object.fromEntries(surfaces.map(k=>[k.replace('_','-'),{
+    number:snapshots[k].number ?? 0, published:!!snapshots[k].payload,
+  }]));
+  if (staticSite) await writeJson(path.join(distDir, 'release.json'),release);
   for (const filename of ['index.html', 'style.css', 'scripts.js', 'resume-core.js', 'CNAME']) {
     await fs.copyFile(path.join(root, filename), path.join(distDir, filename));
   }
   await fs.copyFile(schemaPath, path.join(distDir, 'api', 'v1', 'schema.json'));
   await fs.writeFile(path.join(distDir, '.nojekyll'), '');
+  const version = surfaces.map(k=>snapshots[k].number ?? 0).join('-');
+  if (staticSite && webResume) {
+    const index = path.join(distDir, 'index.html');
+    const html = await fs.readFile(index,'utf8');
+    await fs.writeFile(index,html.replace(/src="(resume-config|scripts)\.js"/g,'src="$1.js?v='+version+'"'));
+  }
   const runtimeConfig = {
+    pdf_available: Boolean(pdfResume),
+    version,
     api_url: staticSite ? './api/v1/resume.json' : config.api_url,
     schema_version: config.schema_version,
     cache_key: config.cache_key,
@@ -361,7 +400,7 @@ async function buildSite(snapshots, config, includePdfs = false) {
     path.join(distDir, 'resume-config.js'),
     `window.RESUME_CLIENT_CONFIG = Object.freeze(${JSON.stringify(runtimeConfig, null, 2)});\n`,
   );
-  if (staticSite) {
+  if (staticSite && webResume) {
     const media = [webResume.profile.avatar, ...webResume.projects.flatMap(p => [p.cover, ...p.gallery])];
     for (const asset of media.filter(Boolean)) {
       const url = new URL(asset.url);
@@ -386,12 +425,17 @@ async function buildSite(snapshots, config, includePdfs = false) {
     ['resume.pdf.en.json', localize(pdfResume, 'en')],
     ['resume.pdf.zh.json', localize(pdfResume, 'zh')],
   ]);
-  await Promise.all([...outputs].map(([filename, value]) => writeJson(
+  await Promise.all([...outputs].filter(([,value])=>value).map(([filename, value]) => writeJson(
     path.join(distDir, 'api', 'v1', filename), value,
   )));
-  await Promise.all(surfaces.map((surface) => writeJson(
+  await Promise.all(surfaces.filter(s=>snapshots[s].payload).map((surface) => writeJson(
     path.join(distDir, 'api', 'v1', 'snapshots', `${surface}.json`), snapshots[surface],
   )));
+  if (!webResume) {
+    await fs.writeFile(path.join(distDir,'index.html'),'<!doctype html><meta charset="UTF-8"><meta name="robots" content="noindex"><title>Resume</title><p>网页版简历已撤回。This resume is currently unavailable.</p>');
+    if (includePdfs) await copyPdfFiles(pdfResume);
+    return;
+  }
   const legacy = legacyProjects(webResume);
   await Promise.all([
     writeJson(path.join(distDir, 'api', 'v1', 'projects.json'), legacy),
@@ -406,7 +450,7 @@ try {
   const context = await loadContext();
   if (command === 'validate') {
     const snapshots = await syncSnapshots(context);
-    console.log(`Validated resume schema ${SUPPORTED_SCHEMA_VERSION}: ${snapshots[WEB_SURFACE].payload.projects.length} web projects, ${snapshots[PDF_SURFACE].payload.projects.length} PDF projects`);
+    console.log(`Validated resume schema ${SUPPORTED_SCHEMA_VERSION}: ${snapshots[WEB_SURFACE].payload?.projects.length ?? 0} web projects, ${snapshots[PDF_SURFACE].payload?.projects.length ?? 0} PDF projects`);
   } else if (command === 'sync') {
     await syncSnapshots(context);
     console.log(`Saved derived resume snapshots in ${snapshotDir}`);

@@ -266,8 +266,13 @@ test('API outage fails the build without a manual fallback', async () => {
 });
 
 test('Oceanseo builds use independent static data and bundle the avatar', async () => {
+    let web = true, pdf = true;
     const started = await startServer((request, response) => {
         const url = new URL(request.url, started.origin);
+        if (url.pathname === '/publication-state') {
+            response.end(JSON.stringify({'resume-web':{number:1,published:web},'resume-pdf':{number:2,published:pdf}}));
+            return;
+        }
         const payload = createResume(url.pathname.endsWith('/resume-pdf') ? 'resume_pdf' : 'resume_web', started.origin);
         payload.source.system = 'Oceanseo';
         payload.profile.avatar = {
@@ -293,6 +298,19 @@ test('Oceanseo builds use independent static data and bundle the avatar', async 
         assert(!config.includes(started.origin));
         const image = await fs.stat(path.join(temporary,'dist/images/profile/resume-avatar.jpg'));
         assert(image.size>0);
+        for (const [w,p] of [[false,true],[true,false],[false,false]]) {
+            web = w;
+            pdf = p;
+            const result = await runTool('build',{ OCEANSEO_RESUME_API_URL: started.origin + '/channels', RESUME_OUTPUT_ROOT: temporary });
+            assert.equal(result.code,0,result.stderr);
+            const exists = file => fs.access(path.join(temporary,'dist',file)).then(()=>true,()=>false);
+            assert.equal(await exists('api/v1/resume.json'),web);
+            assert.equal(await exists('api/v1/resume.pdf.json'),pdf);
+            assert.equal(await exists('api/v1/snapshots/resume_web.json'),web);
+            assert.equal(await exists('images/profile/resume-avatar.jpg'),web);
+            assert.equal(await exists('projects.json'),web);
+            if (!pdf) assert.match(await fs.readFile(path.join(temporary,'build/resume-zh.tex'),'utf8'),/withdrawn/);
+        }
     } finally {
         await new Promise(resolve => started.instance.close(resolve));
         await fs.rm(temporary,{recursive:true,force:true});

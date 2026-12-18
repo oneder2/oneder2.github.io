@@ -53,7 +53,7 @@ const CONTACT_ICONS = {
 
 const config = window.RESUME_CLIENT_CONFIG;
 const requestUrl = config?.api_url?.startsWith('./')
-    ? new URL(config.api_url, document.baseURI).href
+    ? new URL(config.api_url + (config.version ? '?v='+config.version : ''), document.baseURI).href
     : config ? buildResumeApiUrl(config.api_url, WEB_SURFACE) : '';
 
 function localAssets(data) {
@@ -171,7 +171,9 @@ function renderProfile() {
     document.getElementById('updated-at').textContent = resume.source.updated_at.slice(0, 10);
     document.getElementById('record-version').textContent = `v${resume.schema_version}`;
     document.getElementById('footer-version').textContent = `v${resume.schema_version}`;
-    document.getElementById('pdf-download').href = `downloads/${text(resume.settings.pdf.filename)}`;
+    if (config.pdf_available === false) document.getElementById('pdf-download').removeAttribute('href');
+    document.getElementById('pdf-download').hidden = config.pdf_available === false;
+    if (config.pdf_available !== false) document.getElementById('pdf-download').href = `downloads/${text(resume.settings.pdf.filename)}`;
 }
 
 function renderContacts() {
