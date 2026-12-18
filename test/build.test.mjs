@@ -188,7 +188,9 @@ test('deployment supports scheduled freshness checks and content dispatches', as
     const workflow = await fs.readFile(path.join(root, '.github/workflows/deploy.yml'), 'utf8');
     assert.match(workflow, /repository_dispatch:\s+types: \[resume_content_updated\]/);
     assert.match(workflow, /schedule:\s+- cron:/);
-    assert.match(workflow, /del\(\.generated_at\)/);
+    assert.match(workflow, /publication-state/);
+    assert.match(workflow, /release\.json/);
+    assert.doesNotMatch(workflow, /workspace\.gellaronline\.cc/);
 });
 
 test('site is a runtime API client and does not use static JSON as browser fallback', async () => {
