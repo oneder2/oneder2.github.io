@@ -44,7 +44,11 @@ export function projectMedia(project) {
 
 export function buildResumeApiUrl(apiUrl, surface) {
     const url = new URL(apiUrl);
-    url.searchParams.set('surface', surface);
+    if (url.pathname.endsWith('/channels')) {
+        url.pathname += '/' + surface.replace('_', '-');
+    } else {
+        url.searchParams.set('surface', surface);
+    }
     return url.toString();
 }
 
@@ -55,8 +59,8 @@ export function assertRuntimeResume(payload, expectedSurface = WEB_SURFACE) {
     if (payload.schema_version !== SUPPORTED_SCHEMA_VERSION) {
         throw new Error(`Unsupported resume schema: ${payload.schema_version ?? 'missing'}`);
     }
-    if (payload.source?.system !== 'GWorkspace') {
-        throw new Error('Resume response is not sourced from GWorkspace');
+    if (!['GWorkspace', 'Oceanseo'].includes(payload.source?.system)) {
+        throw new Error('Unknown resume publisher');
     }
     if (payload.surface !== expectedSurface) {
         throw new Error(`Expected ${expectedSurface}, received ${payload.surface ?? 'missing'}`);

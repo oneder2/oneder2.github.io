@@ -264,3 +264,37 @@ test('API outage fails the build without a manual fallback', async () => {
         await fs.rm(temporaryRoot, { recursive: true, force: true });
     }
 });
+
+test('Oceanseo builds use independent static data and bundle the avatar', async () => {
+    const started = await startServer((request, response) => {
+        const url = new URL(request.url, started.origin);
+        const payload = createResume(url.pathname.endsWith('/resume-pdf') ? 'resume_pdf' : 'resume_web', started.origin);
+        payload.source.system = 'Oceanseo';
+        payload.profile.avatar = {
+            id:'avatar', url:'https://www.gellaronline.cc/images/profile/resume-avatar.jpg',
+            mime_type:'image/jpeg', width:null, height:null, alt:'Portrait',
+        };
+        for (const project of payload.projects) {
+            project.cover = null;
+            project.gallery = [];
+        }
+        response.writeHead(200, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify(payload));
+    });
+    const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'oceanseo-resume-'));
+    try {
+        const result = await runTool('build', {
+            OCEANSEO_RESUME_API_URL: started.origin + '/channels',
+            RESUME_OUTPUT_ROOT: temporary,
+        });
+        assert.equal(result.code, 0, result.stderr);
+        const config = await fs.readFile(path.join(temporary, 'dist/resume-config.js'),'utf8');
+        assert.match(config, /[.]\/api\/v1\/resume[.]json/);
+        assert(!config.includes(started.origin));
+        const image = await fs.stat(path.join(temporary,'dist/images/profile/resume-avatar.jpg'));
+        assert(image.size>0);
+    } finally {
+        await new Promise(resolve => started.instance.close(resolve));
+        await fs.rm(temporary,{recursive:true,force:true});
+    }
+});

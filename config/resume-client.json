@@ -1,6 +1,6 @@
 {
-  "api_url": "https://workspace.gellaronline.cc/api/public/v1/resume",
+  "api_url": "https://oceanseo.gellaronline.cc/content/api/v1/channels",
   "schema_version": "1.0.0",
-  "cache_key": "gworkspace-resume:v1:resume_web",
+  "cache_key": "oceanseo-resume:v1:resume_web",
   "request_timeout_ms": 12000
 }

@@ -23,7 +23,7 @@ const UI = {
         retry: 'Try again', footerLabel: 'Structured resume', schemaLabel: 'Schema',
         present: 'Present', source: 'Source', demo: 'Live site', case_study: 'Case study',
         creator: 'Creator', contributor: 'Contributor', collaborator: 'Collaborator',
-        live: 'Live from GWorkspace', cached: 'Saved browser copy', cachedAt: 'Saved',
+        live: 'Published resume', cached: 'Saved browser copy', cachedAt: 'Saved',
         galleryOpen: 'Open image', galleryClose: 'Close image viewer',
         galleryPrevious: 'Previous image', galleryNext: 'Next image',
         galleryPosition: (current, total) => `${current} of ${total}`,
@@ -38,7 +38,7 @@ const UI = {
         retry: '重试', footerLabel: '结构化简历', schemaLabel: '数据规范',
         present: '至今', source: '源代码', demo: '在线访问', case_study: '项目详情',
         creator: '创建者', contributor: '参与者', collaborator: '协作者',
-        live: '来自 GWorkspace 的实时数据', cached: '浏览器最近保存版本', cachedAt: '保存于',
+        live: '已发布的简历', cached: '浏览器最近保存版本', cachedAt: '保存于',
         galleryOpen: '查看图片', galleryClose: '关闭图片查看器',
         galleryPrevious: '上一张', galleryNext: '下一张',
         galleryPosition: (current, total) => `第 ${current} 张，共 ${total} 张`,
@@ -52,7 +52,19 @@ const CONTACT_ICONS = {
 };
 
 const config = window.RESUME_CLIENT_CONFIG;
-const requestUrl = config ? buildResumeApiUrl(config.api_url, WEB_SURFACE) : '';
+const requestUrl = config?.api_url?.startsWith('./')
+    ? new URL(config.api_url, document.baseURI).href
+    : config ? buildResumeApiUrl(config.api_url, WEB_SURFACE) : '';
+
+function localAssets(data) {
+    if (data.source.system !== 'Oceanseo') return data;
+    const copy = structuredClone(data);
+    for (const image of [copy.profile.avatar, ...copy.projects.flatMap(p => [p.cover, ...p.gallery])].filter(Boolean)) {
+        const path = new URL(image.url).pathname;
+        image.url = path.startsWith('/images/') ? '.' + path : './images/' + path.split('/').pop() + '.webp';
+    }
+    return copy;
+}
 let resume;
 let sourceState = null;
 let gallery = [];
@@ -340,7 +352,7 @@ async function fetchResume() {
             headers: { Accept: 'application/json' },
             signal: controller.signal,
         });
-        if (!response.ok) throw new Error(`GWorkspace returned HTTP ${response.status}`);
+        if (!response.ok) throw new Error(`Resume returned HTTP ${response.status}`);
         return assertRuntimeResume(await response.json(), WEB_SURFACE);
     } finally {
         clearTimeout(timeout);
@@ -350,12 +362,13 @@ async function fetchResume() {
 async function load() {
     document.getElementById('unavailable').hidden = true;
     try {
-        resume = await fetchResume();
+        const payload = await fetchResume();
+        resume = localAssets(payload);
         if (!hasLanguagePreference && ['en', 'zh'].includes(resume.settings.default_language)) {
             language = resume.settings.default_language;
         }
         try {
-            saveResumeCache(localStorage, config.cache_key, resume, requestUrl);
+            saveResumeCache(localStorage, config.cache_key, payload, requestUrl);
         } catch (error) {
             console.warn('Resume cache could not be saved:', error.message);
         }
@@ -365,7 +378,7 @@ async function load() {
         console.warn('Live resume unavailable:', error.message);
         const cached = config ? loadResumeCache(localStorage, config.cache_key, requestUrl) : null;
         if (cached) {
-            resume = cached.payload;
+            resume = localAssets(cached.payload);
             sourceState = { kind: 'cached', cachedAt: cached.cached_at };
             renderResume();
         } else {
