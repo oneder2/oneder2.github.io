@@ -2,13 +2,12 @@ import {
     WEB_SURFACE,
     assertRuntimeResume,
     buildResumeApiUrl,
-    loadResumeCache,
+    loadPublished,
     localized,
     localizedLines,
     nextLanguage,
     projectMedia,
     recordVisibleOn,
-    saveResumeCache,
     visibleRecords,
 } from './resume-core.js';
 
@@ -23,7 +22,7 @@ const UI = {
         retry: 'Try again', footerLabel: 'Structured resume', schemaLabel: 'Schema',
         present: 'Present', source: 'Source', demo: 'Live site', case_study: 'Case study',
         creator: 'Creator', contributor: 'Contributor', collaborator: 'Collaborator',
-        live: 'Published resume', cached: 'Saved browser copy', cachedAt: 'Saved',
+        live: 'Published resume', cached: 'Backup snapshot', cachedAt: 'Saved',
         galleryOpen: 'Open image', galleryClose: 'Close image viewer',
         galleryPrevious: 'Previous image', galleryNext: 'Next image',
         galleryPosition: (current, total) => `${current} of ${total}`,
@@ -38,7 +37,7 @@ const UI = {
         retry: '重试', footerLabel: '结构化简历', schemaLabel: '数据规范',
         present: '至今', source: '源代码', demo: '在线访问', case_study: '项目详情',
         creator: '创建者', contributor: '参与者', collaborator: '协作者',
-        live: '已发布的简历', cached: '浏览器最近保存版本', cachedAt: '保存于',
+        live: '已发布的简历', cached: '备用快照', cachedAt: '保存于',
         galleryOpen: '查看图片', galleryClose: '关闭图片查看器',
         galleryPrevious: '上一张', galleryNext: '下一张',
         galleryPosition: (current, total) => `第 ${current} 张，共 ${total} 张`,
@@ -52,16 +51,14 @@ const CONTACT_ICONS = {
 };
 
 const config = window.RESUME_CLIENT_CONFIG;
-const requestUrl = config?.api_url?.startsWith('./')
-    ? new URL(config.api_url + (config.version ? '?v='+config.version : ''), document.baseURI).href
-    : config ? buildResumeApiUrl(config.api_url, WEB_SURFACE) : '';
-
+const requestUrl = config && buildResumeApiUrl(config.api_url, WEB_SURFACE);
+const fallbackUrl = config?.fallback && config.fallback+'?v='+config.version;
+let pdfAvailable = config?.pdf_available;
 function localAssets(data) {
-    if (data.source.system !== 'Oceanseo') return data;
     const copy = structuredClone(data);
     for (const image of [copy.profile.avatar, ...copy.projects.flatMap(p => [p.cover, ...p.gallery])].filter(Boolean)) {
-        const path = new URL(image.url).pathname;
-        image.url = path.startsWith('/images/') ? '.' + path : './images/' + path.split('/').pop() + '.webp';
+        const ext = {'image/jpeg':'jpg','image/png':'png','image/webp':'webp'}[image.mime_type];
+        image.url = './images/' + new URL(image.url).pathname.split('/').pop() + '.' + ext;
     }
     return copy;
 }
@@ -171,9 +168,9 @@ function renderProfile() {
     document.getElementById('updated-at').textContent = resume.source.updated_at.slice(0, 10);
     document.getElementById('record-version').textContent = `v${resume.schema_version}`;
     document.getElementById('footer-version').textContent = `v${resume.schema_version}`;
-    if (config.pdf_available === false) document.getElementById('pdf-download').removeAttribute('href');
-    document.getElementById('pdf-download').hidden = config.pdf_available === false;
-    if (config.pdf_available !== false) document.getElementById('pdf-download').href = `downloads/${text(resume.settings.pdf.filename)}`;
+    if (pdfAvailable === false) document.getElementById('pdf-download').removeAttribute('href');
+    document.getElementById('pdf-download').hidden = pdfAvailable === false;
+    if (pdfAvailable !== false) document.getElementById('pdf-download').href = `downloads/${text(config.pdf_files)}`;
 }
 
 function renderContacts() {
@@ -344,17 +341,17 @@ function showUnavailable() {
     document.getElementById('retry').disabled = false;
 }
 
-async function fetchResume() {
+async function fetchResume(requestUrl) {
     if (!config || !requestUrl) throw new Error('Resume client config is unavailable');
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), config.request_timeout_ms);
     try {
         const response = await fetch(requestUrl, {
-            credentials: 'omit',
+            credentials: 'omit', cache: 'no-store', redirect: 'error',
             headers: { Accept: 'application/json' },
             signal: controller.signal,
         });
-        if (!response.ok) throw new Error(`Resume returned HTTP ${response.status}`);
+        if (!response.ok) throw Object.assign(new Error(`Resume returned HTTP ${response.status}`), {status: response.status});
         return assertRuntimeResume(await response.json(), WEB_SURFACE);
     } finally {
         clearTimeout(timeout);
@@ -364,28 +361,23 @@ async function fetchResume() {
 async function load() {
     document.getElementById('unavailable').hidden = true;
     try {
-        const payload = await fetchResume();
-        resume = localAssets(payload);
-        if (!hasLanguagePreference && ['en', 'zh'].includes(resume.settings.default_language)) {
-            language = resume.settings.default_language;
+        const {payload,kind} = await loadPublished(fetchResume,requestUrl,fallbackUrl);
+        resume = kind === 'cached' ? localAssets(payload) : payload;
+        if (!hasLanguagePreference) language = resume.settings.default_language;
+        sourceState = {kind, cachedAt:config.fallback_date};
+        if (kind==='live' && config.pdf_available) {
+            pdfAvailable = false;
+            fetch(new URL('../publication-state',requestUrl), {cache:'no-store',signal:AbortSignal.timeout(4000)})
+                .then(r=>r.ok ? r.json() : null).then(state=>{
+                    const channel = state?.['resume-pdf'];
+                    pdfAvailable = channel?.published === true && channel.number===config.pdf_revision;
+                    renderProfile();
+                }).catch(()=>{});
         }
-        try {
-            saveResumeCache(localStorage, config.cache_key, payload, requestUrl);
-        } catch (error) {
-            console.warn('Resume cache could not be saved:', error.message);
-        }
-        sourceState = { kind: 'live' };
         renderResume();
-    } catch (error) {
-        console.warn('Live resume unavailable:', error.message);
-        const cached = config ? loadResumeCache(localStorage, config.cache_key, requestUrl) : null;
-        if (cached) {
-            resume = localAssets(cached.payload);
-            sourceState = { kind: 'cached', cachedAt: cached.cached_at };
-            renderResume();
-        } else {
-            showUnavailable();
-        }
+    } catch {
+        resume=null;
+        showUnavailable();
     }
 }
 

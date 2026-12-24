@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
@@ -29,13 +30,12 @@ async function writeJson(filePath, value) {
 
 async function loadContext() {
   const [schema, fileConfig] = await Promise.all([readJson(schemaPath), readJson(configPath)]);
-  // Previous deployment runners still set the retired GWorkspace production URL.
-  const legacy = process.env.GWORKSPACE_RESUME_API_URL;
-  const override = legacy && new URL(legacy).hostname !== 'workspace.gellaronline.cc' ? legacy : null;
-  const config = {
-    ...fileConfig,
-    api_url: process.env.OCEANSEO_RESUME_API_URL || override || fileConfig.api_url,
-  };
+  const testApi = process.env.GLADRASSIL_RESUME_API_URL;
+  if (testApi && testApi !== fileConfig.api_url &&
+      !(process.env.RESUME_OUTPUT_ROOT && new URL(testApi).hostname === '127.0.0.1')) {
+    throw Error('Only isolated test builds can override the Gladrassil endpoint');
+  }
+  const config = { ...fileConfig, api_url: testApi || fileConfig.api_url };
   if (config.schema_version !== SUPPORTED_SCHEMA_VERSION) {
     throw new Error(`Client config requires unsupported schema ${config.schema_version}`);
   }
@@ -60,12 +60,12 @@ function validatePayload(payload, expectedSurface, validateSchema) {
     const messages = validateSchema.errors
       .map((error) => `${error.instancePath || '/'} ${error.message}`)
       .join('\n');
-    throw new Error(`GWorkspace ${expectedSurface} response is invalid:\n${messages}`);
+    throw new Error(`Gladrassil ${expectedSurface} response is invalid:\n${messages}`);
   }
   if (payload.schema_version !== SUPPORTED_SCHEMA_VERSION) {
     throw new Error(`Unsupported resume schema: ${payload.schema_version}`);
   }
-  if (!['GWorkspace', 'Oceanseo'].includes(payload.source.system)) {
+  if (payload.source.system !== 'Gladrassil') {
     throw new Error('Unknown resume publisher');
   }
   if (payload.surface !== expectedSurface) {
@@ -110,7 +110,7 @@ async function fetchSurface(config, validateSchema, surface) {
   try {
     payload = await response.json();
   } catch {
-    throw new Error(`GWorkspace ${surface} response is not valid JSON`);
+    throw new Error(`Gladrassil ${surface} response is not valid JSON`);
   }
   return { payload: validatePayload(payload, surface, validateSchema), requestUrl };
 }
@@ -367,7 +367,7 @@ async function copyPdfFiles(pdfResume) {
 async function buildSite(snapshots, config, includePdfs = false) {
   const webResume = snapshots[WEB_SURFACE].payload;
   const pdfResume = snapshots[PDF_SURFACE].payload;
-  const staticSite = !webResume || webResume.source.system === 'Oceanseo';
+  const channels = new URL(config.api_url).pathname.endsWith('/channels');
   await fs.rm(distDir, { recursive: true, force: true });
   await Promise.all([
     fs.mkdir(path.join(distDir, 'api', 'v1', 'snapshots'), { recursive: true }),
@@ -376,14 +376,14 @@ async function buildSite(snapshots, config, includePdfs = false) {
   const release = Object.fromEntries(surfaces.map(k=>[k.replace('_','-'),{
     number:snapshots[k].number ?? 0, published:!!snapshots[k].payload,
   }]));
-  if (staticSite) await writeJson(path.join(distDir, 'release.json'),release);
+  await writeJson(path.join(distDir, 'release.json'),release);
   for (const filename of ['index.html', 'style.css', 'scripts.js', 'resume-core.js', 'CNAME']) {
     await fs.copyFile(path.join(root, filename), path.join(distDir, filename));
   }
   await fs.copyFile(schemaPath, path.join(distDir, 'api', 'v1', 'schema.json'));
   await fs.writeFile(path.join(distDir, '.nojekyll'), '');
   const version = surfaces.map(k=>snapshots[k].number ?? 0).join('-');
-  if (staticSite && webResume) {
+  if (channels && webResume) {
     const index = path.join(distDir, 'index.html');
     const html = await fs.readFile(index,'utf8');
     await fs.writeFile(index,html.replace(/src="(resume-config|scripts)\.js"/g,'src="$1.js?v='+version+'"'));
@@ -391,30 +391,33 @@ async function buildSite(snapshots, config, includePdfs = false) {
   const runtimeConfig = {
     pdf_available: Boolean(pdfResume),
     version,
-    api_url: staticSite ? './api/v1/resume.json' : config.api_url,
+    api_url: config.api_url,
+    fallback: webResume ? './api/v1/resume.json' : null,
+    fallback_date: snapshots[WEB_SURFACE].fetched_at,
+    pdf_files: pdfResume?.settings.pdf.filename,
+    pdf_revision: release['resume-pdf'].number,
     schema_version: config.schema_version,
-    cache_key: config.cache_key,
+
     request_timeout_ms: config.request_timeout_ms,
   };
   await fs.writeFile(
     path.join(distDir, 'resume-config.js'),
     `window.RESUME_CLIENT_CONFIG = Object.freeze(${JSON.stringify(runtimeConfig, null, 2)});\n`,
   );
-  if (staticSite && webResume) {
+  if (channels && webResume) {
     const media = [webResume.profile.avatar, ...webResume.projects.flatMap(p => [p.cover, ...p.gallery])];
     for (const asset of media.filter(Boolean)) {
       const url = new URL(asset.url);
-      if (url.origin === 'https://www.gellaronline.cc' && /^\/images\/[\w/-]+\.(jpg|png|webp)$/.test(url.pathname)) {
-        const destination = path.join(distDir, url.pathname);
-        await fs.mkdir(path.dirname(destination), {recursive:true});
-        await fs.copyFile(path.join(root,'assets',url.pathname), destination);
-      } else if (url.origin === 'https://oceanseo.gellaronline.cc' && /^\/content\/api\/v1\/media\/[a-f0-9]{64}$/.test(url.pathname)) {
-        const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(15000) });
-        if (!response.ok || !response.headers.get('content-type')?.startsWith('image/webp')) throw Error('Unavailable project image');
-        const file = path.join(distDir, 'images', path.basename(url.pathname)+'.webp');
-        await fs.mkdir(path.dirname(file), {recursive:true});
-        await fs.writeFile(file, new Uint8Array(await response.arrayBuffer()));
-      } else throw Error('Add an approved local image before publishing: ' + asset.id);
+      const id = path.basename(url.pathname);
+      const expected = new URL('../media/'+id, config.api_url+'/');
+      if (!/^[a-f0-9]{64}$/.test(id) || url.href !== expected.href) throw Error('Unmanaged image: '+asset.id);
+      const response=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(15000)});
+      const bytes=Buffer.from(await response.arrayBuffer());
+      const ext = {'image/jpeg':'jpg','image/png':'png','image/webp':'webp'}[asset.mime_type];
+      if (!response.ok || !ext || response.headers.get('content-type') !== asset.mime_type ||
+          createHash('sha256').update(bytes).digest('hex') !== id) throw Error('Image verification failed: '+asset.id);
+      await fs.mkdir(path.join(distDir,'images'),{recursive:true});
+      await fs.writeFile(path.join(distDir,'images',id+'.'+ext),bytes);
     }
   }
   const outputs = new Map([
@@ -432,8 +435,7 @@ async function buildSite(snapshots, config, includePdfs = false) {
     path.join(distDir, 'api', 'v1', 'snapshots', `${surface}.json`), snapshots[surface],
   )));
   if (!webResume) {
-    await fs.writeFile(path.join(distDir,'index.html'),'<!doctype html><meta charset="UTF-8"><meta name="robots" content="noindex"><title>Resume</title><p>网页版简历已撤回。This resume is currently unavailable.</p>');
-    if (includePdfs) await copyPdfFiles(pdfResume);
+    if (includePdfs && pdfResume) await copyPdfFiles(pdfResume);
     return;
   }
   const legacy = legacyProjects(webResume);
@@ -441,7 +443,7 @@ async function buildSite(snapshots, config, includePdfs = false) {
     writeJson(path.join(distDir, 'api', 'v1', 'projects.json'), legacy),
     writeJson(path.join(distDir, 'projects.json'), legacy),
   ]);
-  if (includePdfs) await copyPdfFiles(pdfResume);
+  if (includePdfs && pdfResume) await copyPdfFiles(pdfResume);
 }
 
 const command = process.argv[2] ?? 'build';

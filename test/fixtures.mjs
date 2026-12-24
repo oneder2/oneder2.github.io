@@ -60,7 +60,7 @@ export function createResume(surface, origin) {
         schema_version: '1.0.0',
         generated_at: UPDATED_AT,
         source: {
-            system: 'GWorkspace',
+            system: 'Gladrassil',
             canonical_url: `${origin}/api/public/v1/resume`,
             updated_at: UPDATED_AT,
         },

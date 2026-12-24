@@ -1,6 +1,5 @@
 {
-  "api_url": "https://oceanseo.gellaronline.cc/content/api/v1/channels",
+  "api_url": "https://oceanseo.gellaronline.cc/gladrassil/api/v1/channels",
   "schema_version": "1.0.0",
-  "cache_key": "oceanseo-resume:v1:resume_web",
-  "request_timeout_ms": 12000
+  "request_timeout_ms": 4000
 }

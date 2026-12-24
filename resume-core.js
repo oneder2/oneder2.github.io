@@ -59,7 +59,7 @@ export function assertRuntimeResume(payload, expectedSurface = WEB_SURFACE) {
     if (payload.schema_version !== SUPPORTED_SCHEMA_VERSION) {
         throw new Error(`Unsupported resume schema: ${payload.schema_version ?? 'missing'}`);
     }
-    if (!['GWorkspace', 'Oceanseo'].includes(payload.source?.system)) {
+    if (payload.source?.system !== 'Gladrassil') {
         throw new Error('Unknown resume publisher');
     }
     if (payload.surface !== expectedSurface) {
@@ -85,33 +85,11 @@ export function assertRuntimeResume(payload, expectedSurface = WEB_SURFACE) {
     return payload;
 }
 
-export function saveResumeCache(storage, cacheKey, payload, requestUrl, now = new Date()) {
-    const value = {
-        cache_version: 1,
-        cached_at: now.toISOString(),
-        request_url: requestUrl,
-        schema_version: payload.schema_version,
-        source: payload.source,
-        payload,
-    };
-    storage.setItem(cacheKey, JSON.stringify(value));
-    return value;
-}
-
-export function loadResumeCache(storage, cacheKey, requestUrl) {
+export async function loadPublished(fetchJson, live, fallback) {
     try {
-        const serialized = storage.getItem(cacheKey);
-        if (!serialized) return null;
-        const cached = JSON.parse(serialized);
-        if (cached.cache_version !== 1 || cached.request_url !== requestUrl) return null;
-        assertRuntimeResume(cached.payload, WEB_SURFACE);
-        return cached;
-    } catch {
-        try {
-            storage.removeItem(cacheKey);
-        } catch {
-            // Storage can be unavailable in restricted browsing contexts.
-        }
-        return null;
+        return { payload: await fetchJson(live), kind: 'live' };
+    } catch (error) {
+        if (!fallback || (error.status && error.status < 500 && error.status !== 429)) throw error;
+        return { payload: await fetchJson(fallback), kind: 'cached' };
     }
 }

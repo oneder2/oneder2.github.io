@@ -36,7 +36,7 @@ jobs:
           fi
 
           set -euo pipefail
-          source="$(curl -fsS --retry 3 --max-time 20 "https://oceanseo.gellaronline.cc/content/api/v1/publication-state?run=$GITHUB_RUN_ID" | jq -ceS 'del(.blog)')"
+          source="$(curl -fsS --retry 3 --max-time 20 "https://oceanseo.gellaronline.cc/gladrassil/api/v1/publication-state?run=$GITHUB_RUN_ID" | jq -ceS 'del(.blog)')"
           published="$(curl -fsS --retry 3 --max-time 20 "$PUBLISHED_URL?run=$GITHUB_RUN_ID" | jq -ceS '.' || true)"
           if [ "$source" = "$published" ]; then
             echo "should_build=false" >> "$GITHUB_OUTPUT"
@@ -49,7 +49,7 @@ jobs:
     if: needs.freshness.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     env:
-      OCEANSEO_RESUME_API_URL: https://oceanseo.gellaronline.cc/content/api/v1/channels
+      GLADRASSIL_RESUME_API_URL: https://oceanseo.gellaronline.cc/gladrassil/api/v1/channels
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -63,7 +63,7 @@ jobs:
           cache: npm
       - name: Install JavaScript dependencies
         run: npm ci
-      - name: Fetch, validate, and build from Oceanseo
+      - name: Fetch, validate, and build from Gladrassil
         run: npm run build
       - name: Test API client and generated outputs
         run: npm test
@@ -76,7 +76,9 @@ jobs:
           latexmk -xelatex -interaction=nonstopmode -halt-on-error -outdir=build build/resume-en.tex
           latexmk -xelatex -interaction=nonstopmode -halt-on-error -outdir=build build/resume-zh.tex
           npm run package
-          test "$(find dist/downloads -maxdepth 1 -name '*.pdf' -type f | wc -l)" -eq 2
+          if jq -e '."resume-pdf".published' dist/release.json; then
+            test "$(find dist/downloads -maxdepth 1 -name '*.pdf' -type f | wc -l)" -eq 2
+          fi
       - name: Configure Pages
         uses: actions/configure-pages@v6
       - name: Upload Pages artifact

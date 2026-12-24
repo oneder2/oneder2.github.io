@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
@@ -7,8 +8,8 @@ import path from 'node:path';
 import test, { after, before } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
-    WEB_SURFACE, buildResumeApiUrl, loadResumeCache, localized, nextLanguage,
-    projectMedia, saveResumeCache, visibleRecords,
+    WEB_SURFACE, buildResumeApiUrl, loadPublished, localized, nextLanguage,
+    projectMedia, visibleRecords,
 } from '../resume-core.js';
 import { createResume, svgForPath } from './fixtures.mjs';
 
@@ -31,7 +32,7 @@ function runTool(command, env = {}) {
         const child = spawn(process.execPath, ['tools/resume-tools.mjs', command], {
             cwd: root,
             // Fixtures supply their own local API. Never inherit a production endpoint from CI.
-            env: { ...process.env, OCEANSEO_RESUME_API_URL: '', GWORKSPACE_RESUME_API_URL: '', ...env },
+            env: { ...process.env, ...env },
             stdio: ['ignore', 'pipe', 'pipe'],
         });
         let stdout = '';
@@ -72,7 +73,7 @@ before(async () => {
     server = started.instance;
     origin = started.origin;
     const result = await runTool('build', {
-        GWORKSPACE_RESUME_API_URL: `${origin}/api/public/v1/resume`,
+        GLADRASSIL_RESUME_API_URL: `${origin}/api/public/v1/resume`,
         RESUME_OUTPUT_ROOT: outputRoot,
     });
     assert.equal(result.code, 0, result.stderr);
@@ -93,26 +94,18 @@ test('core localizes content, filters visibility, and deduplicates project media
     assert.equal(nextLanguage('zh'), 'en');
 });
 
-test('browser cache accepts only a matching valid last-known-good response', () => {
-    const values = new Map();
-    const storage = {
-        getItem: (key) => values.get(key) ?? null,
-        setItem: (key, value) => values.set(key, value),
-        removeItem: (key) => values.delete(key),
-    };
-    const payload = createResume('resume_web', origin);
-    const url = buildResumeApiUrl(`${origin}/api/public/v1/resume`, WEB_SURFACE);
-    saveResumeCache(storage, 'resume', payload, url, new Date('2026-08-31T13:00:00Z'));
-    assert.equal(loadResumeCache(storage, 'resume', url).payload.profile.id, 'profile:owner');
-    assert.equal(loadResumeCache(storage, 'resume', `${url}&other=1`), null);
-    values.set('resume', JSON.stringify({ cache_version: 1, request_url: url, payload: { schema_version: '0.0.0' } }));
-    assert.equal(loadResumeCache(storage, 'resume', url), null);
-    assert.equal(values.has('resume'), false);
-    const blockedStorage = {
-        getItem: () => { throw new Error('blocked'); },
-        removeItem: () => { throw new Error('blocked'); },
-    };
-    assert.equal(loadResumeCache(blockedStorage, 'resume', url), null);
+test('live first, fail over on outage only, honor withdrawals', async () => {
+    for (const status of [200,404,410,503]) {
+        const calls=[];
+        const result=loadPublished(async url=>{
+            calls.push(url);
+            if(url==='live' && status!==200) throw Object.assign(new Error(),{status});
+            return url;
+        },'live','backup');
+        if (status===404 || status===410) await assert.rejects(result);
+        else assert.equal((await result).payload,status===200?'live':'backup');
+        assert.deepEqual(calls,status===503?['live','backup']:['live']);
+    }
 });
 
 test('build keeps web and PDF surfaces separate and records snapshot provenance', async () => {
@@ -126,7 +119,7 @@ test('build keeps web and PDF surfaces separate and records snapshot provenance'
     assert.equal(webSnapshot.payload.surface, 'resume_web');
     assert.equal(pdfSnapshot.derived, true);
     assert.match(webSnapshot.request_url, /surface=resume_web/);
-    assert.equal(web.source.system, 'GWorkspace');
+    assert.equal(web.source.system, 'Gladrassil');
 });
 
 test('localized JSON and legacy project output are derived from the web response', async () => {
@@ -155,7 +148,7 @@ test('package fails when compiled PDFs are missing', async () => {
     try {
         await fs.mkdir(path.join(temporaryRoot, 'build'), { recursive: true });
         await fs.cp(path.join(outputRoot, 'build', 'snapshots'), path.join(temporaryRoot, 'build', 'snapshots'), { recursive: true });
-        const result = await runTool('package', { RESUME_OUTPUT_ROOT: temporaryRoot });
+        const result = await runTool('package', { GLADRASSIL_RESUME_API_URL: origin+'/api/public/v1/resume', RESUME_OUTPUT_ROOT: temporaryRoot });
         assert.notEqual(result.code, 0);
         assert.match(result.stderr, /resume-en\.pdf/);
     } finally {
@@ -174,7 +167,7 @@ test('web and PDF surfaces must publish the same download filenames', async () =
     const temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'resume-filename-test-'));
     try {
         const result = await runTool('build', {
-            GWORKSPACE_RESUME_API_URL: `${started.origin}/api/public/v1/resume`,
+            GLADRASSIL_RESUME_API_URL: `${started.origin}/api/public/v1/resume`,
             RESUME_OUTPUT_ROOT: temporaryRoot,
         });
         assert.notEqual(result.code, 0);
@@ -194,7 +187,7 @@ test('deployment supports scheduled freshness checks and content dispatches', as
     assert.doesNotMatch(workflow, /workspace\.gellaronline\.cc/);
 });
 
-test('site is a runtime API client and does not use static JSON as browser fallback', async () => {
+test('site is a runtime API client with a configured fallback', async () => {
     const script = await fs.readFile(path.join(outputRoot, 'dist/scripts.js'), 'utf8');
     const config = await fs.readFile(path.join(outputRoot, 'dist/resume-config.js'), 'utf8');
     const html = await fs.readFile(path.join(outputRoot, 'dist/index.html'), 'utf8');
@@ -215,7 +208,7 @@ test('surface mismatches fail the build', async () => {
     const temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'resume-invalid-test-'));
     try {
         const result = await runTool('build', {
-            GWORKSPACE_RESUME_API_URL: `${started.origin}/api/public/v1/resume`,
+            GLADRASSIL_RESUME_API_URL: `${started.origin}/api/public/v1/resume`,
             RESUME_OUTPUT_ROOT: temporaryRoot,
         });
         assert.notEqual(result.code, 0);
@@ -237,7 +230,7 @@ test('responses outside the pinned Schema fail the build', async () => {
     const temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'resume-schema-test-'));
     try {
         const result = await runTool('build', {
-            GWORKSPACE_RESUME_API_URL: `${started.origin}/api/public/v1/resume`,
+            GLADRASSIL_RESUME_API_URL: `${started.origin}/api/public/v1/resume`,
             RESUME_OUTPUT_ROOT: temporaryRoot,
         });
         assert.notEqual(result.code, 0);
@@ -256,7 +249,7 @@ test('API outage fails the build without a manual fallback', async () => {
     const temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'resume-outage-test-'));
     try {
         const result = await runTool('build', {
-            GWORKSPACE_RESUME_API_URL: `${started.origin}/api/public/v1/resume`,
+            GLADRASSIL_RESUME_API_URL: `${started.origin}/api/public/v1/resume`,
             RESUME_OUTPUT_ROOT: temporaryRoot,
         });
         assert.notEqual(result.code, 0);
@@ -268,18 +261,23 @@ test('API outage fails the build without a manual fallback', async () => {
     }
 });
 
-test('Oceanseo builds use independent static data and bundle the avatar', async () => {
+test('Gladrassil bundles verified fallback media and expires withdrawn channels', async () => {
     let web = true, pdf = true;
+    const bytes=Buffer.from('test-media');
+    const id=createHash('sha256').update(bytes).digest('hex');
     const started = await startServer((request, response) => {
         const url = new URL(request.url, started.origin);
+        if(url.pathname==='/media/'+id) {
+            response.writeHead(200,{'content-type':'image/jpeg'}); response.end(bytes); return;
+        }
         if (url.pathname === '/publication-state') {
             response.end(JSON.stringify({'resume-web':{number:1,published:web},'resume-pdf':{number:2,published:pdf}}));
             return;
         }
         const payload = createResume(url.pathname.endsWith('/resume-pdf') ? 'resume_pdf' : 'resume_web', started.origin);
-        payload.source.system = 'Oceanseo';
+        payload.source.system = 'Gladrassil';
         payload.profile.avatar = {
-            id:'avatar', url:'https://www.gellaronline.cc/images/profile/resume-avatar.jpg',
+            id:'avatar', url:started.origin+'/media/'+id,
             mime_type:'image/jpeg', width:null, height:null, alt:'Portrait',
         };
         for (const project of payload.projects) {
@@ -292,25 +290,25 @@ test('Oceanseo builds use independent static data and bundle the avatar', async 
     const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'oceanseo-resume-'));
     try {
         const result = await runTool('build', {
-            OCEANSEO_RESUME_API_URL: started.origin + '/channels',
+            GLADRASSIL_RESUME_API_URL: started.origin + '/channels',
             RESUME_OUTPUT_ROOT: temporary,
         });
         assert.equal(result.code, 0, result.stderr);
         const config = await fs.readFile(path.join(temporary, 'dist/resume-config.js'),'utf8');
         assert.match(config, /[.]\/api\/v1\/resume[.]json/);
-        assert(!config.includes(started.origin));
-        const image = await fs.stat(path.join(temporary,'dist/images/profile/resume-avatar.jpg'));
+        assert(config.includes(started.origin));
+        const image = await fs.stat(path.join(temporary,'dist/images/'+id+'.jpg'));
         assert(image.size>0);
         for (const [w,p] of [[false,true],[true,false],[false,false]]) {
             web = w;
             pdf = p;
-            const result = await runTool('build',{ OCEANSEO_RESUME_API_URL: started.origin + '/channels', RESUME_OUTPUT_ROOT: temporary });
+            const result = await runTool('build',{ GLADRASSIL_RESUME_API_URL: started.origin + '/channels', RESUME_OUTPUT_ROOT: temporary });
             assert.equal(result.code,0,result.stderr);
             const exists = file => fs.access(path.join(temporary,'dist',file)).then(()=>true,()=>false);
             assert.equal(await exists('api/v1/resume.json'),web);
             assert.equal(await exists('api/v1/resume.pdf.json'),pdf);
             assert.equal(await exists('api/v1/snapshots/resume_web.json'),web);
-            assert.equal(await exists('images/profile/resume-avatar.jpg'),web);
+            assert.equal(await exists('images/'+id+'.jpg'),web);
             assert.equal(await exists('projects.json'),web);
             if (!pdf) assert.match(await fs.readFile(path.join(temporary,'build/resume-zh.tex'),'utf8'),/withdrawn/);
         }

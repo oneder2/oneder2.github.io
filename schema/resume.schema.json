@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://oceanseo.gellaronline.cc/contracts/resume/v1/schema.json",
-  "title": "Oceanseo public resume v1",
+  "title": "Gladrassil public resume v1",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -35,8 +35,7 @@
       "properties": {
         "system": {
           "enum": [
-            "GWorkspace",
-            "Oceanseo"
+            "Gladrassil"
           ]
         },
         "canonical_url": {

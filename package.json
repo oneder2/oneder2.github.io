@@ -3,7 +3,7 @@
   "version": "3.0.0",
   "private": true,
   "type": "module",
-  "description": "Bilingual static resume and PDF publisher for Oceanseo.",
+  "description": "Bilingual static resume and PDF publisher for Gladrassil.",
   "scripts": {
     "validate": "node tools/resume-tools.mjs validate",
     "sync": "node tools/resume-tools.mjs sync",
