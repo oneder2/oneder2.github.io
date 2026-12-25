@@ -386,7 +386,10 @@ async function buildSite(snapshots, config, includePdfs = false) {
   if (channels && webResume) {
     const index = path.join(distDir, 'index.html');
     const html = await fs.readFile(index,'utf8');
-    await fs.writeFile(index,html.replace(/src="(resume-config|scripts)\.js"/g,'src="$1.js?v='+version+'"'));
+    const { createHash } = await import('node:crypto');
+    const script = await fs.readFile(path.join(distDir, 'scripts.js'));
+    const assetVersion = version + '-' + createHash('sha256').update(script).digest('hex').slice(0, 12);
+    await fs.writeFile(index,html.replace(/src="(resume-config|scripts)\.js"/g,'src="$1.js?v='+assetVersion+'"'));
   }
   const runtimeConfig = {
     pdf_available: Boolean(pdfResume),

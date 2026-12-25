@@ -22,7 +22,7 @@ const UI = {
         retry: 'Try again', footerLabel: 'Structured resume', schemaLabel: 'Schema',
         present: 'Present', source: 'Source', demo: 'Live site', case_study: 'Case study',
         creator: 'Creator', contributor: 'Contributor', collaborator: 'Collaborator',
-        live: 'Published resume', cached: 'Backup snapshot', cachedAt: 'Saved',
+        live: 'Gladrassil · Live', cached: 'Gladrassil · Backup snapshot', cachedAt: 'Saved',
         galleryOpen: 'Open image', galleryClose: 'Close image viewer',
         galleryPrevious: 'Previous image', galleryNext: 'Next image',
         galleryPosition: (current, total) => `${current} of ${total}`,
@@ -37,7 +37,7 @@ const UI = {
         retry: '重试', footerLabel: '结构化简历', schemaLabel: '数据规范',
         present: '至今', source: '源代码', demo: '在线访问', case_study: '项目详情',
         creator: '创建者', contributor: '参与者', collaborator: '协作者',
-        live: '已发布的简历', cached: '备用快照', cachedAt: '保存于',
+        live: 'Gladrassil · 实时读取', cached: 'Gladrassil · 备用快照', cachedAt: '保存于',
         galleryOpen: '查看图片', galleryClose: '关闭图片查看器',
         galleryPrevious: '上一张', galleryNext: '下一张',
         galleryPosition: (current, total) => `第 ${current} 张，共 ${total} 张`,
@@ -127,6 +127,7 @@ function renderStaticText() {
 
 function renderSourceState() {
     const status = document.getElementById('source-status');
+    document.getElementById('json-source').href = sourceState.kind === 'live' ? requestUrl : fallbackUrl;
     status.dataset.state = sourceState.kind;
     status.replaceChildren();
     status.append(element('span', 'status-dot'));
@@ -166,7 +167,7 @@ function renderProfile() {
         figure.hidden = true;
     }
     document.getElementById('updated-at').textContent = resume.source.updated_at.slice(0, 10);
-    document.getElementById('record-version').textContent = `v${resume.schema_version}`;
+
     document.getElementById('footer-version').textContent = `v${resume.schema_version}`;
     if (pdfAvailable === false) document.getElementById('pdf-download').removeAttribute('href');
     document.getElementById('pdf-download').hidden = pdfAvailable === false;
@@ -358,17 +359,23 @@ async function fetchResume(requestUrl) {
     }
 }
 
+let loading = false;
 async function load() {
+    if (loading) return;
+    loading = true;
     document.getElementById('unavailable').hidden = true;
     try {
         const {payload,kind} = await loadPublished(fetchResume,requestUrl,fallbackUrl);
+        pdfAvailable = config.pdf_available;
         resume = kind === 'cached' ? localAssets(payload) : payload;
         if (!hasLanguagePreference) language = resume.settings.default_language;
         sourceState = {kind, cachedAt:config.fallback_date};
         if (kind==='live' && config.pdf_available) {
+            const current = resume;
             pdfAvailable = false;
             fetch(new URL('../publication-state',requestUrl), {cache:'no-store',signal:AbortSignal.timeout(4000)})
                 .then(r=>r.ok ? r.json() : null).then(state=>{
+                    if (current !== resume) return;
                     const channel = state?.['resume-pdf'];
                     pdfAvailable = channel?.published === true && channel.number===config.pdf_revision;
                     renderProfile();
@@ -376,10 +383,20 @@ async function load() {
         }
         renderResume();
     } catch {
-        resume=null;
+        resume = null;
+        lightbox.close();
         showUnavailable();
+    } finally {
+        loading = false;
     }
 }
+
+window.addEventListener('pageshow', event => {
+    if (event.persisted) load();
+});
+window.addEventListener('online', () => {
+    if (!resume || sourceState.kind === 'cached') load();
+});
 
 document.getElementById('language-toggle').addEventListener('click', () => {
     language = nextLanguage(language);
